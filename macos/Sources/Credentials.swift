@@ -17,6 +17,7 @@ struct CredentialStatusResponse: Decodable {
     let region: String?
     let envConfigured: Bool?
     let fileConfigured: Bool?
+    let fileSavedAt: String?
     let cookieConfigured: Bool?
     let cookieSavedAt: String?
     let akskSource: String?
@@ -51,6 +52,7 @@ struct ImportShellResponse: Decodable {
     let ok: Bool
     let secretId: String?
     let secretKey: String?
+    let token: String?
     let source: String?
     let error: CredentialErrorInfo?
 }
@@ -58,6 +60,7 @@ struct ImportShellResponse: Decodable {
 struct SaveCredentialResponse: Decodable {
     let ok: Bool
     let saved: Bool?
+    let savedAt: String?
     let test: CredentialTestResponse?
     let warning: String?
     let error: CredentialErrorInfo?
@@ -81,6 +84,7 @@ final class CredentialSettingsModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var noticeMessage: String?
     @Published var testResult: CredentialTestResponse?
+    @Published var sessionToken: String = ""
 
     let mainModel: AppModel
 
@@ -100,7 +104,8 @@ final class CredentialSettingsModel: ObservableObject {
             do {
                 var req = URLRequest(url: endpoint(path))
                 req.httpMethod = method
-                req.timeoutInterval = 35
+                // Server credential tests can take up to ~40s (two sequential 20s calls).
+                req.timeoutInterval = 55
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 if let body = body {
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -161,6 +166,7 @@ final class CredentialSettingsModel: ObservableObject {
                 if decoded.ok, let id = decoded.secretId, let key = decoded.secretKey, !id.isEmpty, !key.isEmpty {
                     self.secretId = id
                     self.secretKey = key
+                    self.sessionToken = decoded.token ?? ""
                     self.testResult = nil
                     self.successMessage = "已从 ~/.zshrc 读取当前密钥，请点击“测试连接”确认，再点“保存并启用”。"
                 } else {
@@ -174,14 +180,20 @@ final class CredentialSettingsModel: ObservableObject {
 
     func testConnection() {
         guard !isBusy else { return }
-        busyAction = "test"
         clearMessages()
         let id = secretId.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = secretKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.isEmpty != key.isEmpty {
+            errorMessage = "请同时填写 SecretId 和 SecretKey（或都留空以测试已保存的凭证）。"
+            return
+        }
+        busyAction = "test"
         var payload: [String: Any] = [:]
         if !id.isEmpty && !key.isEmpty {
             payload["secretId"] = id
             payload["secretKey"] = key
+            let token = sessionToken.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !token.isEmpty { payload["token"] = token }
         }
         Task { @MainActor in
             defer { self.busyAction = nil }
@@ -190,7 +202,7 @@ final class CredentialSettingsModel: ObservableObject {
                 let decoded = try JSONDecoder().decode(CredentialTestResponse.self, from: data)
                 if decoded.ok {
                     self.testResult = decoded
-                    self.successMessage = "连接成功，凭证可用。"
+                    self.successMessage = (id.isEmpty && key.isEmpty) ? "连接成功，已保存的凭证可用。" : "连接成功，凭证可用。"
                 } else {
                     self.testResult = nil
                     self.errorMessage = decoded.error?.message ?? "验证失败"
@@ -212,10 +224,14 @@ final class CredentialSettingsModel: ObservableObject {
         }
         busyAction = "save"
         clearMessages()
+        let previousSavedAt = status?.fileSavedAt ?? ""
+        let token = sessionToken.trimmingCharacters(in: .whitespacesAndNewlines)
         Task { @MainActor in
             defer { self.busyAction = nil }
             do {
-                let data = try await self.send("api/credentials/save", body: ["secretId": id, "secretKey": key])
+                var body: [String: Any] = ["secretId": id, "secretKey": key]
+                if !token.isEmpty { body["token"] = token }
+                let data = try await self.send("api/credentials/save", body: body)
                 let decoded = try JSONDecoder().decode(SaveCredentialResponse.self, from: data)
                 if decoded.ok {
                     self.testResult = decoded.test
@@ -223,6 +239,7 @@ final class CredentialSettingsModel: ObservableObject {
                     self.successMessage = "已保存到 data/credentials.json（权限 600）并启用。"
                     self.secretKey = ""
                     self.secretId = ""
+                    self.sessionToken = ""
                     self.mainModel.refresh(force: true)
                     self.loadStatus()
                 } else {
@@ -233,13 +250,14 @@ final class CredentialSettingsModel: ObservableObject {
                 // server wrote the file, verify status and treat it as success.
                 if let st = try? await self.fetchStatus(),
                    st.fileConfigured == true,
-                   st.akskSource == "file",
-                   st.secretIdMasked == Self.maskSecretId(id) {
+                   st.secretIdMasked == Self.maskSecretId(id),
+                   let savedAt = st.fileSavedAt, !savedAt.isEmpty, savedAt != previousSavedAt {
                     self.status = st
                     self.noticeMessage = "保存请求的连接短暂中断，但已确认凭证写入并生效。"
                     self.successMessage = "已保存到 data/credentials.json（权限 600）并启用。"
                     self.secretKey = ""
                     self.secretId = ""
+                    self.sessionToken = ""
                     self.mainModel.refresh(force: true)
                     self.loadStatus()
                     return

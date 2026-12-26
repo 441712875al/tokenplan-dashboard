@@ -55,7 +55,7 @@ async function main() {
   const pkg = pkgStep.ok ? pkgStep.result.response : null;
   if (pkg) {
     console.log('       字段: ' + Object.keys(pkg).join(', '));
-    console.log('       PackageStatus=' + pkg.PackageStatus + ' ResourceId=' + pkg.ResourceId + ' TotalCredits=' + pkg.TotalCredits + ' TotalUsed=' + pkg.TotalUsed + ' ExpireTime=' + pkg.ExpireTime);
+    console.log('       PackageStatus=' + pkg.PackageStatus + ' PkgId=' + pkg.PkgId + ' ResourceId=' + pkg.ResourceId + ' TotalCredits=' + pkg.TotalCredits + ' TotalUsed=' + pkg.TotalUsed + ' ExpireTime=' + pkg.ExpireTime);
   }
 
   // 2. Caller identity (needed for monitor dimensions in an AK/SK-only setup)
@@ -92,14 +92,15 @@ async function main() {
   }
 
   // 4. Monitor metrics for trends (public Cloud Monitor API)
-  if (pkg && pkg.ResourceId && uin) {
+  const pkgId = pkg ? (pkg.PkgId || pkg.ResourceId || '') : '';
+  if (pkg && pkgId && uin) {
     const monitorData = metric => ({
       StartTime: bj.start,
       EndTime: bj.now,
       MetricName: metric,
       Namespace: 'qce/token_hub',
       Period: 300,
-      Instances: [{ Dimensions: [{ Name: 'tp_e_uin', Value: String(uin) }, { Name: 'tp_e_pkgid', Value: pkg.ResourceId }] }]
+      Instances: [{ Dimensions: [{ Name: 'tp_e_uin', Value: String(uin) }, { Name: 'tp_e_pkgid', Value: pkgId }] }]
     });
     for (const metric of ['TpEPkgTotalToken', 'TpEPkgTotalCredits']) {
       const step = await probe('monitor:GetMonitorData ' + metric, () => callTencentApi({
@@ -114,7 +115,7 @@ async function main() {
       }
     }
   } else {
-    console.log('[SKIP] monitor:GetMonitorData（缺少 ResourceId 或 uin）');
+    console.log('[SKIP] monitor:GetMonitorData（缺少 PkgId 或 uin）');
   }
 
   // 5. Also check model list endpoint (secondary; confirms personal API availability)

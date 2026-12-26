@@ -115,7 +115,20 @@ function readJsonBody(req, limit) {
 function isLocalOrigin(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
-  return /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(origin));
+  return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(String(origin));
+}
+
+function isLoopbackAddress(addr) {
+  const a = String(addr || '');
+  return a === '::1' || a === '::ffff:127.0.0.1' || /^127\.\d+\.\d+\.\d+$/.test(a);
+}
+
+// Credential routes must only be reachable from this machine, even if the
+// server is explicitly bound to a non-loopback HOST (e.g. HOST=0.0.0.0).
+function isLocalRequest(req) {
+  if (!isLoopbackAddress(req.socket && req.socket.remoteAddress)) return false;
+  const host = String(req.headers.host || '').toLowerCase().replace(/:\d+$/, '');
+  return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1';
 }
 
 function akskRegion() {
@@ -166,16 +179,20 @@ async function testAkskCredentials(secretId, secretKey, token) {
 function importAkskFromShell() {
   return new Promise(resolve => {
     const shell = process.platform === 'win32' ? 'zsh' : '/bin/zsh';
-    const cmd = 'printf "__TP_AKSK__%s__TP_SEP__%s__TP_END__" "$SECRET_ID" "$SECRET_KEY"';
+    const cmd = 'printf "__TP_AKSK__%s__TP_SEP__%s__TP_SEP__%s__TP_END__" ' +
+      '"${SECRET_ID:-$TENCENTCLOUD_SECRET_ID}" ' +
+      '"${SECRET_KEY:-$TENCENTCLOUD_SECRET_KEY}" ' +
+      '"${SESSION_TOKEN:-$TENCENTCLOUD_SESSION_TOKEN}"';
     execFile(shell, ['-ic', cmd], { timeout: 8000, maxBuffer: 1024 * 1024, env: process.env }, (err, stdout) => {
       const out = String(stdout || '');
-      const m = /__TP_AKSK__([\s\S]*?)__TP_SEP__([\s\S]*?)__TP_END__/.exec(out);
+      const m = /__TP_AKSK__([\s\S]*?)__TP_SEP__([\s\S]*?)__TP_SEP__([\s\S]*?)__TP_END__/.exec(out);
       const clean = s => String(s || '').replace(/[\r\n]/g, '').trim();
       if (m) {
         const secretId = clean(m[1]);
         const secretKey = clean(m[2]);
+        const token = clean(m[3]);
         if (secretId && secretKey) {
-          return resolve({ ok: true, secretId, secretKey, source: '~/.zshrc' });
+          return resolve({ ok: true, secretId, secretKey, token, source: '~/.zshrc' });
         }
       }
       resolve({
@@ -212,6 +229,7 @@ function credentialsStatus() {
     region: akskRegion(),
     envConfigured: !!env,
     fileConfigured: !!file,
+    fileSavedAt: file && file.savedAt ? file.savedAt : '',
     cookieConfigured: !!cookie,
     cookieSavedAt: cookie && cookie.savedAt ? cookie.savedAt : '',
     akskSource: active ? active.source : null,
@@ -354,11 +372,12 @@ function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/credentials/status' && req.method === 'GET') {
+    if (!isLocalRequest(req) || !isLocalOrigin(req)) return sendError(res, 403, 'FORBIDDEN', '仅允许本机客户端访问');
     return sendJson(res, 200, credentialsStatus());
   }
 
   if (pathname.indexOf('/api/credentials/') === 0 && req.method === 'POST') {
-    if (!isLocalOrigin(req)) return sendError(res, 403, 'FORBIDDEN', '仅允许本机客户端访问');
+    if (!isLocalRequest(req) || !isLocalOrigin(req)) return sendError(res, 403, 'FORBIDDEN', '仅允许本机客户端访问');
     const onBodyError = err => sendError(res, (err && err.status) || 400, (err && err.code) || 'BAD_REQUEST', err && err.message ? err.message : '请求无效');
 
     if (pathname === '/api/credentials/import-shell') {
@@ -370,8 +389,11 @@ function handleApi(req, res, urlObj) {
       if (pathname === '/api/credentials/test') {
         let secretId = String(body.secretId || '').trim();
         let secretKey = String(body.secretKey || '').trim();
-        let token = '';
-        if (!secretId || !secretKey) {
+        let token = String(body.token || '').trim();
+        if (!!secretId !== !!secretKey) {
+          return sendError(res, 400, 'INVALID_PARAMS', '请同时填写 SecretId 和 SecretKey（或都留空以测试已保存的凭证）');
+        }
+        if (!secretId && !secretKey) {
           const saved = tencent.readAkskCredentials();
           if (!saved) {
             return sendJson(res, 200, { ok: false, error: { code: 'NO_CREDENTIALS', message: '尚未配置 AK/SK，请粘贴密钥或从 ~/.zshrc 读取' } });
@@ -391,21 +413,28 @@ function handleApi(req, res, urlObj) {
       if (pathname === '/api/credentials/save') {
         const secretId = String(body.secretId || '').trim();
         const secretKey = String(body.secretKey || '').trim();
+        const token = String(body.token || '').trim();
         if (!secretId || !secretKey) {
           return sendError(res, 400, 'INVALID_PARAMS', '请填写 SecretId 和 SecretKey');
         }
+        let test;
         try {
-          const test = await testAkskCredentials(secretId, secretKey, '');
-          tencent.writeAkskFile({ secretId, secretKey, token: '' });
-          invalidateOverview();
-          let warning = '';
-          if (tencent.readAkskEnv()) {
-            warning = '当前服务进程带有 SECRET_ID / SECRET_KEY 环境变量，环境变量优先于本机保存的凭证；新凭证会在不带环境变量的进程（如菜单栏 App 自动启动）中生效。';
-          }
-          return sendJson(res, 200, { ok: true, saved: true, test, warning });
+          test = await testAkskCredentials(secretId, secretKey, token);
         } catch (err) {
           return sendJson(res, 400, { ok: false, error: { code: err.code || 'TEST_FAILED', message: err.message || '验证失败，未保存' } });
         }
+        let savedAt;
+        try {
+          savedAt = tencent.writeAkskFile({ secretId, secretKey, token }) || '';
+        } catch (err) {
+          return sendJson(res, 500, { ok: false, error: { code: 'SAVE_FAILED', message: '无法写入 data/credentials.json：' + (err && err.message ? err.message : '未知错误') } });
+        }
+        invalidateOverview();
+        let warning = '';
+        if (tencent.readAkskEnv()) {
+          warning = '当前服务进程带有 SECRET_ID / SECRET_KEY 环境变量，环境变量优先于本机保存的凭证；新凭证会在不带环境变量的进程（如菜单栏 App 自动启动）中生效。';
+        }
+        return sendJson(res, 200, { ok: true, saved: true, savedAt, test, warning });
       }
 
       if (pathname === '/api/credentials/delete') {

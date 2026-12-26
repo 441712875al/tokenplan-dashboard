@@ -80,8 +80,13 @@ final class AppModel: ObservableObject {
 
     // MARK: Networking
 
+    private var pendingForceRefresh = false
+
     func refresh(force: Bool) {
-        guard !loading else { return }
+        if loading {
+            if force { pendingForceRefresh = true }
+            return
+        }
         loading = true
         onChange?()
         Task { @MainActor in
@@ -101,6 +106,10 @@ final class AppModel: ObservableObject {
             }
             self.loading = false
             self.onChange?()
+            if self.pendingForceRefresh {
+                self.pendingForceRefresh = false
+                self.refresh(force: true)
+            }
         }
     }
 

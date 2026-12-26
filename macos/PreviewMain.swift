@@ -62,7 +62,7 @@ private func render() {
         if mode == "settings-test" {
             settingsModel.status = CredentialStatusResponse(
                 ok: true, mode: "auto", region: "ap-guangzhou",
-                envConfigured: true, fileConfigured: true, cookieConfigured: true,
+                envConfigured: true, fileConfigured: true, fileSavedAt: "2026-12-26T06:40:00.000Z", cookieConfigured: true,
                 cookieSavedAt: "", akskSource: "env", secretIdMasked: "AKID••••••HSRD",
                 envPreferredOverFile: false, preferred: "aksk", sessions: ["aksk", "cookie"],
                 active: CredentialActiveInfo(authMode: "aksk", authSource: "env", fallbackFrom: nil, identityType: "SubAccount")

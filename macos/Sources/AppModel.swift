@@ -36,6 +36,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var showUsed: Bool = false
 
     var onChange: (() -> Void)?
+    var onOpenSettings: (() -> Void)?
 
     private var timer: Timer?
     private var serverProcess: Process?
@@ -226,6 +227,10 @@ final class AppModel: ObservableObject {
 
     func openDashboard() {
         NSWorkspace.shared.open(Self.dashboardURL)
+    }
+
+    func openSettings() {
+        onOpenSettings?()
     }
 
     func setShowUsed(_ on: Bool) {

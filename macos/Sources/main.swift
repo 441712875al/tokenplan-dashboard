@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import Combine
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
@@ -7,6 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let popover = NSPopover()
     private let model = AppModel()
     private var hosting: NSHostingController<PopoverRootView>!
+    private var settingsModel: CredentialSettingsModel!
+    private var settingsWindow: NSWindow?
+    private var settingsHosting: NSHostingController<CredentialSettingsView>?
+    private var settingsCancellable: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -33,10 +38,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         popover.animates = true
         popover.delegate = self
 
+        settingsModel = CredentialSettingsModel(mainModel: model)
         model.onChange = { [weak self] in
             guard let self = self else { return }
             self.updateTitle()
             DispatchQueue.main.async { self.resizePopover() }
+        }
+        model.onOpenSettings = { [weak self] in
+            self?.showSettingsWindow()
         }
 
         updateTitle()
@@ -46,6 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             popover.behavior = .applicationDefined
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) { [weak self] in
                 self?.showPopover()
+            }
+        }
+        if ProcessInfo.processInfo.environment["TP_SHOW_SETTINGS"] == "1" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) { [weak self] in
+                self?.showSettingsWindow()
             }
         }
     }
@@ -125,6 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         refresh.target = self
         menu.addItem(refresh)
 
+        let settings = NSMenuItem(title: "凭证设置…", action: #selector(openSettingsAction), keyEquivalent: ",")
+        settings.target = self
+        menu.addItem(settings)
+
         menu.addItem(.separator())
 
         let showUsed = NSMenuItem(title: "菜单栏显示已使用量", action: #selector(toggleShowUsed), keyEquivalent: "")
@@ -154,6 +172,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     @objc private func refreshNow() {
         model.refresh(force: true)
+    }
+
+    @objc private func openSettingsAction() {
+        showSettingsWindow()
+    }
+
+    private func showSettingsWindow() {
+        if popover.isShown { popover.performClose(nil) }
+        if settingsWindow == nil {
+            let view = CredentialSettingsView(model: settingsModel, mainModel: model)
+            let controller = NSHostingController(rootView: view)
+            controller.sizingOptions = [.preferredContentSize]
+            let window = NSWindow(contentViewController: controller)
+            window.title = "Token Plan 凭证设置"
+            window.styleMask = [.titled, .closable, .miniaturizable]
+            window.isReleasedWhenClosed = false
+            window.setContentSize(NSSize(width: 500, height: 520))
+            window.center()
+            settingsWindow = window
+            settingsHosting = controller
+            settingsCancellable = settingsModel.objectWillChange.sink { [weak self] _ in
+                DispatchQueue.main.async { self?.resizeSettingsWindow() }
+            }
+            resizeSettingsWindow()
+        }
+        settingsModel.loadStatus(silent: true)
+        NSApp.activate(ignoringOtherApps: true)
+        settingsWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    private func resizeSettingsWindow() {
+        guard let window = settingsWindow, let controller = settingsHosting else { return }
+        let pref = controller.preferredContentSize
+        guard pref.height > 0 else { return }
+        let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let width: CGFloat = 500
+        let height = max(300, min(pref.height, visible.height - 40))
+        let old = window.frame
+        var x = old.minX
+        var top = old.maxY
+        if old.width == 0 || old.height <= 1 {
+            x = visible.midX - width / 2
+            top = visible.midY + height / 2
+        }
+        x = max(visible.minX, min(x, visible.maxX - width))
+        var y = top - height
+        if y < visible.minY { y = visible.minY }
+        window.setFrame(NSRect(x: x, y: y, width: width, height: height), display: true)
     }
 
     @objc private func toggleShowUsed() {

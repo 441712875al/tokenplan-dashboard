@@ -15,6 +15,7 @@ swiftc -O -swift-version 5 -parse-as-library -target "$TARGET" -sdk "$SDK" \
   "$ROOT/macos/Sources/Models.swift" \
   "$ROOT/macos/Sources/AppModel.swift" \
   "$ROOT/macos/Sources/Views.swift" \
+  "$ROOT/macos/Sources/Credentials.swift" \
   "$ROOT/macos/PreviewMain.swift" \
   -o "$BIN"
 
@@ -23,3 +24,5 @@ swiftc -O -swift-version 5 -parse-as-library -target "$TARGET" -sdk "$SDK" \
 "$BIN" "$OUT_DIR/popover-dark.png" dark normal
 "$BIN" "$OUT_DIR/popover-error.png" light error
 "$BIN" "$OUT_DIR/popover-empty.png" light empty
+"$BIN" "$OUT_DIR/settings.png" light settings
+"$BIN" "$OUT_DIR/settings-test.png" light settings-test

@@ -140,6 +140,7 @@ struct PopoverRootView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             ModeToggleBar(model: model)
+            CredentialHintBar(model: model)
 
             if let o = model.overview {
                 if let msg = model.errorMessage {
@@ -209,6 +210,11 @@ struct PopoverRootView: View {
                     model.openDashboard()
                 } label: {
                     Label("打开完整看板", systemImage: "safari")
+                }
+                Button {
+                    model.openSettings()
+                } label: {
+                    Label("凭证设置…", systemImage: "key")
                 }
                 Divider()
                 Button {
@@ -389,6 +395,51 @@ struct ModeToggleBar: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.tpBorder, lineWidth: 1)
         )
+    }
+}
+
+// MARK: - Credential hint (shown while the dashboard runs on the console cookie)
+
+struct CredentialHintBar: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        if let o = model.overview, o.authMode != "aksk" {
+            let fallback = !(o.fallbackFrom ?? "").isEmpty
+            Button {
+                model.openSettings()
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: fallback ? "exclamationmark.triangle.fill" : "key.horizontal.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(fallback ? Color.tpWarningText : Color.tpBlue)
+                    Text(fallback ? "AK/SK 不可用，已回退控制台登录态" : "当前使用控制台登录态")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("配置 AK/SK")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundStyle(Color.tpBlue)
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(fallback ? Color.tpWarningBg : Color.tpCard)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(fallback ? Color.clear : Color.tpBorder, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("配置 AK/SK 持久密钥，免去浏览器登录态")
+        }
     }
 }
 

@@ -23,6 +23,7 @@ swiftc -O -swift-version 5 -target "$TARGET" -sdk "$SDK" \
   "$ROOT/macos/Sources/Models.swift" \
   "$ROOT/macos/Sources/AppModel.swift" \
   "$ROOT/macos/Sources/Views.swift" \
+  "$ROOT/macos/Sources/Credentials.swift" \
   "$ROOT/macos/Sources/main.swift" \
   -o "$APP/Contents/MacOS/TokenPlanMenuBar"
 

@@ -3,8 +3,9 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFile } = require('child_process');
 const tencent = require('./lib/tencent');
+const { callTencentApi } = require('./lib/tencent-aksk');
 
 const HOST = process.env.HOST || '127.0.0.1';
 const PORT = parseInt(process.env.PORT || '5178', 10);
@@ -63,6 +64,159 @@ function serveStatic(req, res, pathname) {
     if (req.method === 'HEAD') return res.end();
     fs.createReadStream(target).pipe(res);
   });
+}
+
+function invalidateOverview() {
+  overviewCache = null;
+}
+
+function maskSecretId(id) {
+  const s = String(id || '');
+  if (!s) return '';
+  if (s.length <= 8) return s.slice(0, 2) + '••••';
+  return s.slice(0, 4) + '••••••' + s.slice(-4);
+}
+
+function readJsonBody(req, limit) {
+  const max = limit || 16 * 1024;
+  return new Promise((resolve, reject) => {
+    const ct = String(req.headers['content-type'] || '').toLowerCase();
+    if (ct.indexOf('application/json') !== 0) {
+      return reject(Object.assign(new Error('请求必须使用 application/json'), { status: 415, code: 'UNSUPPORTED_MEDIA_TYPE' }));
+    }
+    let size = 0;
+    let raw = '';
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > max) {
+        reject(Object.assign(new Error('请求体过大'), { status: 413, code: 'PAYLOAD_TOO_LARGE' }));
+        req.destroy();
+        return;
+      }
+      raw += chunk;
+    });
+    req.on('end', () => {
+      if (!raw.trim()) return resolve({});
+      try {
+        const json = JSON.parse(raw);
+        resolve(json && typeof json === 'object' ? json : {});
+      } catch (e) {
+        reject(Object.assign(new Error('请求体不是有效的 JSON'), { status: 400, code: 'BAD_JSON' }));
+      }
+    });
+    req.on('error', err => reject(Object.assign(err, { status: 400, code: 'BAD_REQUEST' })));
+  });
+}
+
+function isLocalOrigin(req) {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  return /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(String(origin));
+}
+
+function akskRegion() {
+  return process.env.TENCENT_REGION || 'ap-guangzhou';
+}
+
+async function testAkskCredentials(secretId, secretKey, token) {
+  const params = {
+    region: akskRegion(),
+    secretId,
+    secretKey,
+    token: token || ''
+  };
+  const pkgRes = await callTencentApi(Object.assign({
+    service: 'tokenhub',
+    action: 'DescribeTokenPlanPersonalPackage',
+    version: '2026-03-22',
+    data: { ProductType: 'personal' }
+  }, params));
+  const pkg = pkgRes.response || {};
+  let identity = null;
+  let identityWarning = '';
+  try {
+    const idRes = await callTencentApi(Object.assign({
+      service: 'sts',
+      action: 'GetCallerIdentity',
+      version: '2018-08-13',
+      data: {}
+    }, params));
+    identity = idRes.response || {};
+  } catch (e) {
+    identityWarning = e && e.message ? e.message : '无法获取调用身份';
+  }
+  const identityType = identity && identity.Type ? String(identity.Type) : '';
+  return {
+    accountId: identity && identity.AccountId ? String(identity.AccountId) : '',
+    identityType,
+    productType: pkg.ProductType || '',
+    packageStatus: pkg.PackageStatus || '',
+    totalCredits: pkg.TotalCredits || '',
+    totalUsed: pkg.TotalUsed || '',
+    expireTime: pkg.ExpireTime || '',
+    rootWarning: identityType === 'Root',
+    identityWarning
+  };
+}
+
+function importAkskFromShell() {
+  return new Promise(resolve => {
+    const shell = process.platform === 'win32' ? 'zsh' : '/bin/zsh';
+    const cmd = 'printf "__TP_AKSK__%s__TP_SEP__%s__TP_END__" "$SECRET_ID" "$SECRET_KEY"';
+    execFile(shell, ['-ic', cmd], { timeout: 8000, maxBuffer: 1024 * 1024, env: process.env }, (err, stdout) => {
+      const out = String(stdout || '');
+      const m = /__TP_AKSK__([\s\S]*?)__TP_SEP__([\s\S]*?)__TP_END__/.exec(out);
+      const clean = s => String(s || '').replace(/[\r\n]/g, '').trim();
+      if (m) {
+        const secretId = clean(m[1]);
+        const secretKey = clean(m[2]);
+        if (secretId && secretKey) {
+          return resolve({ ok: true, secretId, secretKey, source: '~/.zshrc' });
+        }
+      }
+      resolve({
+        ok: false,
+        error: {
+          code: 'SHELL_IMPORT_FAILED',
+          message: '未能从交互式 zsh 中读取 SECRET_ID / SECRET_KEY' + (err && err.message ? '（' + err.message + '）' : '')
+        }
+      });
+    });
+  });
+}
+
+function credentialsStatus() {
+  const mode = String(process.env.TP_AUTH_MODE || 'auto').toLowerCase();
+  const env = tencent.readAkskEnv();
+  const file = tencent.readAkskFile();
+  const cookie = tencent.readAuth();
+  const active = tencent.readAkskCredentials();
+  const sessions = tencent.resolveSessions();
+  let overviewMeta = null;
+  if (overviewCache && overviewCache.data) {
+    const d = overviewCache.data;
+    overviewMeta = {
+      authMode: d.authMode || '',
+      authSource: d.authSource || '',
+      fallbackFrom: d.fallbackFrom || '',
+      identityType: d.identityType || ''
+    };
+  }
+  return {
+    ok: true,
+    mode,
+    region: akskRegion(),
+    envConfigured: !!env,
+    fileConfigured: !!file,
+    cookieConfigured: !!cookie,
+    cookieSavedAt: cookie && cookie.savedAt ? cookie.savedAt : '',
+    akskSource: active ? active.source : null,
+    secretIdMasked: active ? maskSecretId(active.secretId) : '',
+    envPreferredOverFile: !!(env && file),
+    preferred: sessions.length ? sessions[0].kind : null,
+    sessions: sessions.map(s => s.kind),
+    active: overviewMeta
+  };
 }
 
 function authSummary() {
@@ -193,6 +347,71 @@ function handleApi(req, res, urlObj) {
   if (pathname === '/api/health' && req.method === 'GET') {
     const auth = authSummary();
     return sendJson(res, 200, Object.assign({ ok: true, hasAuth: auth.hasCookie || auth.hasAksk }, auth));
+  }
+
+  if (pathname === '/api/credentials/status' && req.method === 'GET') {
+    return sendJson(res, 200, credentialsStatus());
+  }
+
+  if (pathname.indexOf('/api/credentials/') === 0 && req.method === 'POST') {
+    if (!isLocalOrigin(req)) return sendError(res, 403, 'FORBIDDEN', '仅允许本机客户端访问');
+    const onBodyError = err => sendError(res, (err && err.status) || 400, (err && err.code) || 'BAD_REQUEST', err && err.message ? err.message : '请求无效');
+
+    if (pathname === '/api/credentials/import-shell') {
+      req.resume();
+      return importAkskFromShell().then(result => sendJson(res, 200, result));
+    }
+
+    return readJsonBody(req).then(async body => {
+      if (pathname === '/api/credentials/test') {
+        let secretId = String(body.secretId || '').trim();
+        let secretKey = String(body.secretKey || '').trim();
+        let token = '';
+        if (!secretId || !secretKey) {
+          const saved = tencent.readAkskCredentials();
+          if (!saved) {
+            return sendJson(res, 200, { ok: false, error: { code: 'NO_CREDENTIALS', message: '尚未配置 AK/SK，请粘贴密钥或从 ~/.zshrc 读取' } });
+          }
+          secretId = saved.secretId;
+          secretKey = saved.secretKey;
+          token = saved.token || '';
+        }
+        try {
+          const result = await testAkskCredentials(secretId, secretKey, token);
+          return sendJson(res, 200, Object.assign({ ok: true }, result));
+        } catch (err) {
+          return sendJson(res, 200, { ok: false, error: { code: err.code || 'TEST_FAILED', message: err.message || '验证失败' } });
+        }
+      }
+
+      if (pathname === '/api/credentials/save') {
+        const secretId = String(body.secretId || '').trim();
+        const secretKey = String(body.secretKey || '').trim();
+        if (!secretId || !secretKey) {
+          return sendError(res, 400, 'INVALID_PARAMS', '请填写 SecretId 和 SecretKey');
+        }
+        try {
+          const test = await testAkskCredentials(secretId, secretKey, '');
+          tencent.writeAkskFile({ secretId, secretKey, token: '' });
+          invalidateOverview();
+          let warning = '';
+          if (tencent.readAkskEnv()) {
+            warning = '当前服务进程带有 SECRET_ID / SECRET_KEY 环境变量，环境变量优先于本机保存的凭证；新凭证会在不带环境变量的进程（如菜单栏 App 自动启动）中生效。';
+          }
+          return sendJson(res, 200, { ok: true, saved: true, test, warning });
+        } catch (err) {
+          return sendJson(res, 400, { ok: false, error: { code: err.code || 'TEST_FAILED', message: err.message || '验证失败，未保存' } });
+        }
+      }
+
+      if (pathname === '/api/credentials/delete') {
+        const removed = tencent.removeAkskFile();
+        invalidateOverview();
+        return sendJson(res, 200, { ok: true, removed, status: credentialsStatus() });
+      }
+
+      return sendError(res, 404, 'NOT_FOUND', '接口不存在');
+    }).catch(onBodyError);
   }
 
   return sendError(res, 404, 'NOT_FOUND', '接口不存在');

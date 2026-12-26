@@ -19,6 +19,11 @@ struct OverviewData: Decodable {
     let projection: ProjectionInfo
     let tokenAdjustment: Double?
     let warnings: [String]?
+    let authMode: String?
+    let authSource: String?
+    let identityType: String?
+    let fallbackFrom: String?
+    let fallbackReason: String?
 }
 
 struct PackageInfo: Decodable {

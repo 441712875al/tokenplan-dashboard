@@ -26,6 +26,18 @@ final class AppModel: ObservableObject {
     static let dashboardURL = URL(string: "http://127.0.0.1:5178/")!
     private static let launchAgentLabel = "com.along.tokenplan-menubar"
 
+    // Dedicated session for talking to the local server. Ephemeral + no proxy
+    // avoids connection reuse races and system proxy interference on localhost,
+    // which otherwise surface as sporadic NSURLErrorNetworkConnectionLost.
+    static let localSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpMaximumConnectionsPerHost = 1
+        config.timeoutIntervalForRequest = 55
+        return URLSession(configuration: config)
+    }()
+
     @Published var overview: OverviewData?
     @Published var loading = false
     @Published var errorMessage: String?
@@ -135,7 +147,7 @@ final class AppModel: ObservableObject {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await URLSession.shared.data(for: req)
+            (data, response) = try await Self.localSession.data(for: req)
         } catch {
             throw DashboardError.network("无法连接本机看板服务（\(error.localizedDescription)）")
         }
@@ -173,7 +185,7 @@ final class AppModel: ObservableObject {
         req.timeoutInterval = 1.5
         req.cachePolicy = .reloadIgnoringLocalCacheData
         do {
-            let (_, response) = try await URLSession.shared.data(for: req)
+            let (_, response) = try await Self.localSession.data(for: req)
             return (response as? HTTPURLResponse)?.statusCode == 200
         } catch {
             return false

@@ -64,7 +64,7 @@ private func render() {
                 ok: true, mode: "auto", region: "ap-guangzhou",
                 envConfigured: true, fileConfigured: true, fileSavedAt: "2026-12-26T06:40:00.000Z", cookieConfigured: true,
                 cookieSavedAt: "", akskSource: "env", secretIdMasked: "AKID••••••HSRD",
-                envPreferredOverFile: false, preferred: "aksk", sessions: ["aksk", "cookie"],
+                filePreferredOverEnv: false, preferred: "aksk", sessions: ["aksk", "cookie"],
                 active: CredentialActiveInfo(authMode: "aksk", authSource: "env", fallbackFrom: nil, identityType: "SubAccount")
             )
             settingsModel.secretId = "AKIDEXAMPLE000000000000000000000000"

@@ -234,7 +234,8 @@ function credentialsStatus() {
     cookieSavedAt: cookie && cookie.savedAt ? cookie.savedAt : '',
     akskSource: active ? active.source : null,
     secretIdMasked: active ? maskSecretId(active.secretId) : '',
-    envPreferredOverFile: !!(env && file),
+    envPreferredOverFile: false,
+    filePreferredOverEnv: !!(env && file),
     preferred: sessions.length ? sessions[0].kind : null,
     sessions: sessions.map(s => s.kind),
     active: overviewMeta
@@ -432,7 +433,7 @@ function handleApi(req, res, urlObj) {
         invalidateOverview();
         let warning = '';
         if (tencent.readAkskEnv()) {
-          warning = '当前服务进程带有 SECRET_ID / SECRET_KEY 环境变量，环境变量优先于本机保存的凭证；新凭证会在不带环境变量的进程（如菜单栏 App 自动启动）中生效。';
+          warning = '当前服务进程带有 SECRET_ID / SECRET_KEY 环境变量；已保存的本机凭证优先于环境变量并立即生效。';
         }
         return sendJson(res, 200, { ok: true, saved: true, savedAt, test, warning });
       }

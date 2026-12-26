@@ -22,7 +22,7 @@ struct CredentialStatusResponse: Decodable {
     let cookieSavedAt: String?
     let akskSource: String?
     let secretIdMasked: String?
-    let envPreferredOverFile: Bool?
+    let filePreferredOverEnv: Bool?
     let preferred: String?
     let sessions: [String]?
     let active: CredentialActiveInfo?
@@ -111,7 +111,7 @@ final class CredentialSettingsModel: ObservableObject {
                     req.setValue("application/json", forHTTPHeaderField: "Content-Type")
                     req.httpBody = try JSONSerialization.data(withJSONObject: body)
                 }
-                let (data, _) = try await URLSession.shared.data(for: req)
+                let (data, _) = try await AppModel.localSession.data(for: req)
                 return data
             } catch let error as URLError where attempt < retries &&
                         (error.code == .networkConnectionLost || error.code == .cannotConnectToHost) {
@@ -417,8 +417,8 @@ struct CredentialSettingsView: View {
                 statusCell("控制台登录态", model.status?.cookieConfigured == true ? "已保存" : "无")
             }
 
-            if model.status?.envPreferredOverFile == true {
-                Text("环境变量优先于本机保存的凭证；保存的新密钥会在不带环境变量的进程（如菜单栏 App 自动启动的服务）中生效。")
+            if model.status?.filePreferredOverEnv == true {
+                Text("已保存的本机凭证优先于环境变量中的 SECRET_ID / SECRET_KEY；如需改用环境变量，可在下方删除已保存的凭证。")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.tpWarningText)
                     .fixedSize(horizontal: false, vertical: true)

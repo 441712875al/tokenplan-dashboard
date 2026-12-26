@@ -85,7 +85,7 @@ npm run aksk:probe
 
 凭证优先级由 `TP_AUTH_MODE` 控制：
 
-- `auto`（默认）：优先 AK/SK；AK/SK 无效或无权限时自动回退到控制台登录态（`data/auth.json`）
+- `auto`（默认）：优先 AK/SK；AK/SK 无效或无权限时自动回退到控制台登录态（`data/auth.json`）。在凭证设置里保存的 `data/credentials.json` 优先于进程环境变量 `SECRET_ID` / `SECRET_KEY`，保存后立即生效
 - `aksk`：只用 AK/SK，不回退
 - `cookie`：只用控制台登录态
 

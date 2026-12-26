@@ -94,21 +94,43 @@ final class CredentialSettingsModel: ObservableObject {
         AppModel.dashboardURL.appendingPathComponent(path)
     }
 
-    private func send(_ path: String, method: String = "POST", body: [String: Any]? = nil) async throws -> Data {
-        var req = URLRequest(url: endpoint(path))
-        req.httpMethod = method
-        req.timeoutInterval = 35
-        req.cachePolicy = .reloadIgnoringLocalCacheData
-        if let body = body {
-            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+    private func send(_ path: String, method: String = "POST", body: [String: Any]? = nil, retries: Int = 0) async throws -> Data {
+        var attempt = 0
+        while true {
+            do {
+                var req = URLRequest(url: endpoint(path))
+                req.httpMethod = method
+                req.timeoutInterval = 35
+                req.cachePolicy = .reloadIgnoringLocalCacheData
+                if let body = body {
+                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                    req.httpBody = try JSONSerialization.data(withJSONObject: body)
+                }
+                let (data, _) = try await URLSession.shared.data(for: req)
+                return data
+            } catch let error as URLError where attempt < retries &&
+                        (error.code == .networkConnectionLost || error.code == .cannotConnectToHost) {
+                // Local connection was dropped/reset; retry idempotent requests once.
+                attempt += 1
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
         }
-        let (data, _) = try await URLSession.shared.data(for: req)
-        return data
+    }
+
+    private func fetchStatus() async throws -> CredentialStatusResponse {
+        let data = try await send("api/credentials/status", method: "GET", retries: 1)
+        return try JSONDecoder().decode(CredentialStatusResponse.self, from: data)
     }
 
     private func networkMessage(_ error: Error) -> String {
         "无法连接本机看板服务（\(error.localizedDescription)）。请确认端口 5178 的服务正在运行。"
+    }
+
+    private static func maskSecretId(_ id: String) -> String {
+        let s = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return "" }
+        if s.count <= 8 { return String(s.prefix(2)) + "••••" }
+        return String(s.prefix(4)) + "••••••" + String(s.suffix(4))
     }
 
     func clearMessages() {
@@ -120,9 +142,7 @@ final class CredentialSettingsModel: ObservableObject {
     func loadStatus(silent: Bool = true) {
         Task { @MainActor in
             do {
-                let data = try await self.send("api/credentials/status", method: "GET")
-                let decoded = try JSONDecoder().decode(CredentialStatusResponse.self, from: data)
-                self.status = decoded
+                self.status = try await self.fetchStatus()
             } catch {
                 if !silent { self.errorMessage = self.networkMessage(error) }
             }
@@ -136,7 +156,7 @@ final class CredentialSettingsModel: ObservableObject {
         Task { @MainActor in
             defer { self.busyAction = nil }
             do {
-                let data = try await self.send("api/credentials/import-shell", body: [:])
+                let data = try await self.send("api/credentials/import-shell", body: [:], retries: 1)
                 let decoded = try JSONDecoder().decode(ImportShellResponse.self, from: data)
                 if decoded.ok, let id = decoded.secretId, let key = decoded.secretKey, !id.isEmpty, !key.isEmpty {
                     self.secretId = id
@@ -166,7 +186,7 @@ final class CredentialSettingsModel: ObservableObject {
         Task { @MainActor in
             defer { self.busyAction = nil }
             do {
-                let data = try await self.send("api/credentials/test", body: payload)
+                let data = try await self.send("api/credentials/test", body: payload, retries: 1)
                 let decoded = try JSONDecoder().decode(CredentialTestResponse.self, from: data)
                 if decoded.ok {
                     self.testResult = decoded
@@ -209,6 +229,21 @@ final class CredentialSettingsModel: ObservableObject {
                     self.errorMessage = decoded.error?.message ?? "保存失败"
                 }
             } catch {
+                // Saving is not auto-retried; if the response was lost after the
+                // server wrote the file, verify status and treat it as success.
+                if let st = try? await self.fetchStatus(),
+                   st.fileConfigured == true,
+                   st.akskSource == "file",
+                   st.secretIdMasked == Self.maskSecretId(id) {
+                    self.status = st
+                    self.noticeMessage = "保存请求的连接短暂中断，但已确认凭证写入并生效。"
+                    self.successMessage = "已保存到 data/credentials.json（权限 600）并启用。"
+                    self.secretKey = ""
+                    self.secretId = ""
+                    self.mainModel.refresh(force: true)
+                    self.loadStatus()
+                    return
+                }
                 self.errorMessage = self.networkMessage(error)
             }
         }
@@ -221,7 +256,7 @@ final class CredentialSettingsModel: ObservableObject {
         Task { @MainActor in
             defer { self.busyAction = nil }
             do {
-                let data = try await self.send("api/credentials/delete", body: [:])
+                let data = try await self.send("api/credentials/delete", body: [:], retries: 1)
                 let decoded = try JSONDecoder().decode(SimpleCredentialResponse.self, from: data)
                 if decoded.ok {
                     self.testResult = nil
@@ -291,7 +326,6 @@ struct CredentialSettingsView: View {
         .frame(width: 500, alignment: .topLeading)
         .background(Color.tpPage)
         .fixedSize(horizontal: false, vertical: true)
-        .onAppear { model.loadStatus(silent: false) }
         .alert("删除已保存的 AK/SK？", isPresented: $showDeleteConfirm) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) { model.deleteSaved() }

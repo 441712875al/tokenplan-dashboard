@@ -31,7 +31,11 @@ function sendJson(res, status, payload) {
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(body),
     'Cache-Control': 'no-store',
-    'X-Content-Type-Options': 'nosniff'
+    'X-Content-Type-Options': 'nosniff',
+    // Local API calls are infrequent; avoid reusing sockets that Node may close
+    // on its short default keep-alive timeout (URLSession can otherwise see
+    // sporadic "network connection was lost" errors on localhost).
+    'Connection': 'close'
   });
   res.end(body);
 }
@@ -433,6 +437,9 @@ const server = http.createServer((req, res) => {
   }
   return serveStatic(req, res, urlObj.pathname);
 });
+
+server.keepAliveTimeout = 65000;
+server.headersTimeout = 66000;
 
 server.on('error', err => {
   if (err && err.code === 'EADDRINUSE') {

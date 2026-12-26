@@ -385,7 +385,12 @@
     ps.appendChild(pIcon);
     ps.appendChild(document.createTextNode(pm.text));
 
-    // Footer note
+    // Footer notes
+    var authLabel = data.authMode === 'aksk' ? 'AK/SK 持久密钥' : '控制台登录态';
+    if (data.fallbackFrom) {
+      authLabel += data.fallbackFrom === 'aksk' ? '（AK/SK 不可用，已回退）' : '（已回退）';
+    }
+    $('footAuth').textContent = '凭证：' + authLabel;
     $('footAdjust').textContent = data.tokenAdjustment > 0 ? 'Token 总量已合并今日实时调用明细' : '';
 
     // Section subtitle + chart subs

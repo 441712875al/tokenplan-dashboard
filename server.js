@@ -65,6 +65,20 @@ function serveStatic(req, res, pathname) {
   });
 }
 
+function authSummary() {
+  const mode = String(process.env.TP_AUTH_MODE || 'auto').toLowerCase();
+  const sessions = tencent.resolveSessions();
+  const aksk = tencent.readAkskCredentials();
+  return {
+    mode,
+    preferred: sessions.length ? sessions[0].kind : null,
+    sessions: sessions.map(s => s.kind),
+    hasAksk: !!aksk,
+    akskSource: aksk ? aksk.source : null,
+    hasCookie: !!tencent.readAuth()
+  };
+}
+
 async function getOverview(force) {
   const now = Date.now();
   if (!force && overviewCache && now - overviewCache.at < OVERVIEW_TTL_MS) {
@@ -74,13 +88,37 @@ async function getOverview(force) {
     const data = await overviewInflight;
     return { data, cached: true };
   }
-  const auth = tencent.readAuth();
-  if (!auth || !auth.cookieHeader) {
-    const err = new Error('尚未登录腾讯云，请点击“登录腾讯云”完成授权');
+  const sessions = tencent.resolveSessions();
+  if (!sessions.length) {
+    const mode = String(process.env.TP_AUTH_MODE || 'auto').toLowerCase();
+    const message = mode === 'aksk'
+      ? '未配置 AK/SK 凭证：请设置 SECRET_ID / SECRET_KEY，或运行 node scripts/aksk-setup.js --save'
+      : '尚未配置 AK/SK 或登录腾讯云，请点击“登录腾讯云”完成授权';
+    const err = new Error(message);
     err.code = 'NO_AUTH';
     throw err;
   }
-  overviewInflight = tencent.fetchOverview(auth.cookieHeader);
+  overviewInflight = (async () => {
+    let lastErr = null;
+    for (let i = 0; i < sessions.length; i++) {
+      const session = sessions[i];
+      try {
+        const data = await tencent.fetchOverview(session);
+        if (i > 0) {
+          data.fallbackFrom = sessions[0].kind;
+          data.fallbackReason = lastErr && lastErr.message ? lastErr.message : '';
+          console.warn('[overview] ' + sessions[0].kind + ' 凭证不可用，已回退到 ' + session.kind + '：' + data.fallbackReason);
+        }
+        return data;
+      } catch (err) {
+        lastErr = err;
+        const hasFallback = i < sessions.length - 1;
+        if (hasFallback && tencent.isAuthError(err)) continue;
+        throw err;
+      }
+    }
+    throw lastErr;
+  })();
   try {
     const data = await overviewInflight;
     overviewCache = { at: Date.now(), data };
@@ -126,9 +164,9 @@ function handleApi(req, res, urlObj) {
       });
     }).catch(err => {
       const code = err && err.code ? err.code : 'UNKNOWN';
-      if (code === 'NO_AUTH' || code === 'AUTH_EXPIRED') {
+      if (tencent.isAuthError(err)) {
         overviewCache = null;
-        return sendError(res, 401, code, err.message || '登录状态已失效');
+        return sendError(res, 401, code, err.message || '凭证无效或登录状态已失效');
       }
       if (code === 'NO_PACKAGE') return sendError(res, 404, code, err.message);
       console.error('[overview]', code, err && err.message);
@@ -153,7 +191,8 @@ function handleApi(req, res, urlObj) {
   }
 
   if (pathname === '/api/health' && req.method === 'GET') {
-    return sendJson(res, 200, { ok: true, hasAuth: !!tencent.readAuth() });
+    const auth = authSummary();
+    return sendJson(res, 200, Object.assign({ ok: true, hasAuth: auth.hasCookie || auth.hasAksk }, auth));
   }
 
   return sendError(res, 404, 'NOT_FOUND', '接口不存在');

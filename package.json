@@ -5,7 +5,10 @@
   "description": "本地 Token Plan 用量看板：展示腾讯云 TokenHub Token Plan 的 Token 消耗、积分用量与剩余天数",
   "scripts": {
     "start": "node server.js",
-    "login": "node scripts/login.js"
+    "login": "node scripts/login.js",
+    "aksk:check": "node scripts/aksk-setup.js",
+    "aksk:save": "node scripts/aksk-setup.js --save",
+    "aksk:probe": "node scripts/aksk-probe.js"
   },
   "engines": {
     "node": ">=14"
